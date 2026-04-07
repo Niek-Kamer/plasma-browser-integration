@@ -45,6 +45,9 @@ DEFAULT_EXTENSION_SETTINGS = {
     purpose: {
         enabled: true
     },
+    pagecontent: {
+        enabled: true
+    },
     breezeScrollBars: {
         // this breaks pages in interesting ways, disable by default
         enabled: false
@@ -55,7 +58,8 @@ DEFAULT_EXTENSION_SETTINGS = {
 SUPPORTED_PLATFORMS = ["linux", "openbsd", "freebsd"];
 
 // Default MPRIS settings for websites
-const MPRIS_WEBSITE_SETTINGS = {
+// Use var to survive content script re-injection
+var MPRIS_WEBSITE_SETTINGS = MPRIS_WEBSITE_SETTINGS || {
     //"https://www.example.com": false
     // Disable for known conferencing solutions.
     // It may interfere with webcam or audio and isn't designed for this anyway.

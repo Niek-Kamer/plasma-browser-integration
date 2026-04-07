@@ -51,7 +51,7 @@ function executePageAction(args) {
     window.dispatchEvent(new CustomEvent('org.kde.pbi.event', {detail: args}));
 }
 
-chrome.runtime.onMessage.addListener(function (message, sender) {
+chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
     // TODO do something with sender (check privilige or whatever)
 
     var subsystem = message.subsystem;
@@ -62,7 +62,11 @@ chrome.runtime.onMessage.addListener(function (message, sender) {
     }
 
     if (callbacks[subsystem] && callbacks[subsystem][action]) {
-        callbacks[subsystem][action](message.payload);
+        var result = callbacks[subsystem][action](message.payload);
+        if (result !== undefined) {
+            sendResponse(result);
+            return true;
+        }
     }
 });
 
@@ -717,3 +721,343 @@ function loadPurpose() {
 
     executePageAction({"action": "purposeRegister"});
 }
+
+// ── Page Content Extraction ────────────────────────────────────────────────────
+
+// Returns bounding rect for an element, or null if not visible in the viewport
+function getVisibleRect(el) {
+    var r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    // Off-viewport check
+    if (r.bottom < 0 || r.top > window.innerHeight) return null;
+    if (r.right < 0 || r.left > window.innerWidth) return null;
+    return {x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height)};
+}
+
+addCallback("pagecontent", "extractContent", function (payload) {
+    // Only extract from the top frame to avoid duplicates
+    try {
+        if (window !== window.top) {
+            return undefined;
+        }
+    } catch (e) {
+        // Cross-origin iframe — skip
+        return undefined;
+    }
+
+    var result = {
+        title: document.title,
+        url: window.location.href,
+        viewport: {
+            w: window.innerWidth,
+            h: window.innerHeight,
+            scrollX: Math.round(window.scrollX),
+            scrollY: Math.round(window.scrollY),
+            scale: window.devicePixelRatio || 1
+        },
+        text: "",
+        headings: [],
+        links: [],
+        buttons: [],
+        inputs: []
+    };
+
+    if (document.body) {
+        result.text = document.body.innerText.substring(0, 10000);
+    }
+
+    var headings = document.querySelectorAll("h1, h2, h3");
+    for (var i = 0; i < Math.min(headings.length, 15); i++) {
+        var text = headings[i].innerText.trim();
+        if (text) {
+            var rect = getVisibleRect(headings[i]);
+            result.headings.push({
+                level: parseInt(headings[i].tagName.charAt(1), 10),
+                text: text.substring(0, 200),
+                rect: rect
+            });
+        }
+    }
+
+    var links = document.querySelectorAll("a[href]");
+    var linkCount = 0;
+    for (var i = 0; i < links.length && linkCount < 100; i++) {
+        var text = links[i].innerText.trim();
+        var href = links[i].href;
+        if (text && href && href.indexOf("javascript:") !== 0) {
+            var rect = getVisibleRect(links[i]);
+            result.links.push({
+                text: text.substring(0, 100),
+                href: href.substring(0, 500),
+                rect: rect
+            });
+            linkCount++;
+        }
+    }
+
+    var buttons = document.querySelectorAll("button, input[type='button'], input[type='submit'], [role='button']");
+    for (var i = 0; i < Math.min(buttons.length, 30); i++) {
+        var text = buttons[i].innerText || buttons[i].value || buttons[i].getAttribute("aria-label") || "";
+        text = text.trim();
+        if (text) {
+            var rect = getVisibleRect(buttons[i]);
+            result.buttons.push({
+                tag: buttons[i].tagName.toLowerCase(),
+                text: text.substring(0, 100),
+                disabled: buttons[i].disabled || false,
+                rect: rect
+            });
+        }
+    }
+
+    var inputs = document.querySelectorAll("input, textarea, select");
+    for (var i = 0; i < Math.min(inputs.length, 30); i++) {
+        var type = inputs[i].type || inputs[i].tagName.toLowerCase();
+        if (type === "hidden") continue;
+        var label = "";
+        if (inputs[i].id) {
+            var labelEl = document.querySelector("label[for='" + CSS.escape(inputs[i].id) + "']");
+            if (labelEl) label = labelEl.innerText.trim();
+        }
+        var rect = getVisibleRect(inputs[i]);
+        result.inputs.push({
+            type: type,
+            name: inputs[i].name || "",
+            label: label.substring(0, 100),
+            placeholder: (inputs[i].placeholder || "").substring(0, 100),
+            value: (inputs[i].value || "").substring(0, 200),
+            rect: rect
+        });
+    }
+
+    return result;
+});
+
+// ── DOM Interaction ────────────────────────────────────────────────────────────
+
+// Find an element by a flexible selector:
+// - CSS selector: "#id", ".class", "button[type=submit]"
+// - Text match: "text:Submit" (finds button/link/input containing that text)
+// - Index from hitmap: "link:3", "button:0", "input:1"
+function findElement(selector) {
+    if (!selector) return null;
+
+    // Index-based: "link:3", "button:0", "input:1"
+    var indexMatch = selector.match(/^(link|button|input|heading):(\d+)$/);
+    if (indexMatch) {
+        var type = indexMatch[1];
+        var idx = parseInt(indexMatch[2], 10);
+        var selectors = {
+            link: "a[href]",
+            button: "button, input[type='button'], input[type='submit'], [role='button']",
+            input: "input:not([type='hidden']), textarea, select",
+            heading: "h1, h2, h3, h4, h5, h6"
+        };
+        var els = document.querySelectorAll(selectors[type]);
+        // Filter to visible
+        var visible = [];
+        for (var i = 0; i < els.length; i++) {
+            var r = els[i].getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) visible.push(els[i]);
+        }
+        return visible[idx] || null;
+    }
+
+    // Text-based: "text:Submit"
+    // Priority: 1) exact text match on interactive elements, 2) contains match on interactive, 3) contains on any
+    if (selector.indexOf("text:") === 0) {
+        var searchText = selector.substring(5).toLowerCase();
+
+        // Search in priority order: links first, then buttons, then other interactive, then any
+        var tiers = [
+            "a[href]",
+            "button, input[type='button'], input[type='submit'], [role='button']",
+            "input, label, select, textarea, h1, h2, h3",
+        ];
+
+        // First pass: exact match (trimmed innerText equals search text)
+        for (var t = 0; t < tiers.length; t++) {
+            var candidates = document.querySelectorAll(tiers[t]);
+            for (var i = 0; i < candidates.length; i++) {
+                var elText = (candidates[i].innerText || candidates[i].value || "").trim().toLowerCase();
+                if (elText === searchText) {
+                    var r = candidates[i].getBoundingClientRect();
+                    if (r.width > 0 && r.height > 0) return candidates[i];
+                }
+            }
+        }
+
+        // Second pass: starts with match on interactive elements
+        for (var t = 0; t < tiers.length; t++) {
+            var candidates = document.querySelectorAll(tiers[t]);
+            for (var i = 0; i < candidates.length; i++) {
+                var elText = (candidates[i].innerText || candidates[i].value || "").trim().toLowerCase();
+                if (elText.indexOf(searchText) === 0) {
+                    var r = candidates[i].getBoundingClientRect();
+                    if (r.width > 0 && r.height > 0) return candidates[i];
+                }
+            }
+        }
+
+        // Third pass: contains match, but skip elements with very long text (likely containers)
+        for (var t = 0; t < tiers.length; t++) {
+            var candidates = document.querySelectorAll(tiers[t]);
+            for (var i = 0; i < candidates.length; i++) {
+                var elText = (candidates[i].innerText || candidates[i].value || "").trim().toLowerCase();
+                if (elText.length < 200 && elText.indexOf(searchText) !== -1) {
+                    var r = candidates[i].getBoundingClientRect();
+                    if (r.width > 0 && r.height > 0) return candidates[i];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    // CSS selector
+    try {
+        return document.querySelector(selector);
+    } catch (e) {
+        return null;
+    }
+}
+
+addCallback("pagecontent", "clickElement", function (payload) {
+    try { if (window !== window.top) return undefined; } catch (e) { return undefined; }
+
+    var el = findElement(payload.selector);
+    if (!el) {
+        return {error: "Element not found: " + payload.selector};
+    }
+
+    el.click();
+    var text = (el.innerText || el.value || el.getAttribute("aria-label") || "").substring(0, 60);
+    return {clicked: true, text: text, tag: el.tagName.toLowerCase()};
+});
+
+addCallback("pagecontent", "typeInElement", function (payload) {
+    try { if (window !== window.top) return undefined; } catch (e) { return undefined; }
+
+    var el = findElement(payload.selector);
+    if (!el) {
+        return {error: "Element not found: " + payload.selector};
+    }
+
+    el.focus();
+    if (payload.text !== undefined) {
+        // Clear and set value
+        var nativeInputValueSetter = Object.getOwnPropertyDescriptor(
+            window.HTMLInputElement.prototype, 'value'
+        )?.set || Object.getOwnPropertyDescriptor(
+            window.HTMLTextAreaElement.prototype, 'value'
+        )?.set;
+
+        if (nativeInputValueSetter) {
+            nativeInputValueSetter.call(el, payload.text);
+        } else {
+            el.value = payload.text;
+        }
+        el.dispatchEvent(new Event('input', {bubbles: true}));
+        el.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+
+    return {typed: true, selector: payload.selector, value: payload.text};
+});
+
+addCallback("pagecontent", "historyBack", function (payload) {
+    try { if (window !== window.top) return undefined; } catch (e) { return undefined; }
+    window.history.back();
+    return {navigated: "back"};
+});
+
+addCallback("pagecontent", "historyForward", function (payload) {
+    try { if (window !== window.top) return undefined; } catch (e) { return undefined; }
+    window.history.forward();
+    return {navigated: "forward"};
+});
+
+addCallback("pagecontent", "extractData", function (payload) {
+    try { if (window !== window.top) return undefined; } catch (e) { return undefined; }
+
+    var containerSelector = payload.containerSelector;
+    var fields = payload.fields; // { fieldName: "selector" or "selector@attr" }
+    var limit = payload.limit || 0;
+
+    if (!containerSelector || !fields) {
+        return {error: "containerSelector and fields are required"};
+    }
+
+    var containers = document.querySelectorAll(containerSelector);
+    var items = [];
+    var max = limit > 0 ? Math.min(containers.length, limit) : containers.length;
+
+    for (var i = 0; i < max; i++) {
+        var container = containers[i];
+        var item = {};
+
+        for (var fieldName in fields) {
+            if (!fields.hasOwnProperty(fieldName)) continue;
+
+            var spec = fields[fieldName];
+            var attrName = null;
+            var selector = spec;
+
+            // "selector@attr" extracts attribute, plain "selector" extracts text
+            // "@attr" (no selector) extracts attribute from the container itself
+            var atIdx = spec.lastIndexOf("@");
+            if (atIdx >= 0) {
+                selector = spec.substring(0, atIdx);
+                attrName = spec.substring(atIdx + 1);
+            }
+
+            // Special case: empty selector means the container itself
+            var el = selector ? container.querySelector(selector) : container;
+
+            if (!el) {
+                item[fieldName] = null;
+                continue;
+            }
+
+            if (attrName) {
+                item[fieldName] = el.getAttribute(attrName) || null;
+            } else {
+                item[fieldName] = (el.innerText || el.textContent || "").trim().substring(0, 500);
+            }
+        }
+
+        // Skip items where all fields are null
+        var hasValue = false;
+        for (var k in item) {
+            if (item[k] !== null) { hasValue = true; break; }
+        }
+        if (hasValue) items.push(item);
+    }
+
+    return {
+        count: items.length,
+        total: containers.length,
+        items: items
+    };
+});
+
+addCallback("pagecontent", "scrollPage", function (payload) {
+    try { if (window !== window.top) return undefined; } catch (e) { return undefined; }
+
+    var amount = (payload.amount || 3) * 300;
+    var dir = payload.direction || "down";
+
+    if (dir === "down") window.scrollBy(0, amount);
+    else if (dir === "up") window.scrollBy(0, -amount);
+    else if (dir === "right") window.scrollBy(amount, 0);
+    else if (dir === "left") window.scrollBy(-amount, 0);
+    else if (dir === "top") window.scrollTo(0, 0);
+    else if (dir === "bottom") window.scrollTo(0, document.body.scrollHeight);
+
+    return {
+        scrolled: dir,
+        scrollX: Math.round(window.scrollX),
+        scrollY: Math.round(window.scrollY),
+        scrollHeight: document.body.scrollHeight,
+        viewportHeight: window.innerHeight
+    };
+});

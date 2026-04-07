@@ -20,6 +20,7 @@
 #include "historyrunnerplugin.h"
 #include "kdeconnectplugin.h"
 #include "mprisplugin.h"
+#include "pagecontentplugin.h"
 #include "purposeplugin.h"
 #include "settings.h"
 #include "tabsrunnerplugin.h"
@@ -103,6 +104,7 @@ int main(int argc, char *argv[])
     PluginManager::self().addPlugin(new HistoryRunnerPlugin(&a));
     PluginManager::self().addPlugin(new MPrisPlugin(&a));
     PluginManager::self().addPlugin(new PurposePlugin(&a));
+    PluginManager::self().addPlugin(new PageContentPlugin(&a));
 
     // TODO make this prettier, also prevent unloading them at any cost
     PluginManager::self().loadPlugin(&Settings::self());

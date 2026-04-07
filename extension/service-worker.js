@@ -27,6 +27,7 @@ self.importScripts(
     "extension-tabsrunner.js",
     "extension-purpose.js",
     "extension-historyrunner.js",
+    "extension-pagecontent.js",
 
     "extension.js"
 );

@@ -15,7 +15,8 @@
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-class SettingsUtils {
+// Use var so re-injection overwrites instead of throwing "already declared"
+var SettingsUtils = class SettingsUtils {
     static storage() {
         return (IS_FIREFOX ? chrome.storage.local : chrome.storage.sync);
     }
@@ -70,4 +71,4 @@ class SettingsUtils {
     static onChanged() {
         return chrome.storage.onChanged;
     }
-}
+};

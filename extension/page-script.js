@@ -121,18 +121,24 @@
                 return oldSetActionHandler.call(navigator.mediaSession, name, cb);
             };
 
-            Object.defineProperty(navigator.mediaSession, "metadata", {
-                get: () => mprisTransferObject.metadata,
-                set: (newValue) => {
-                    mprisTransferObject.setMetadata(newValue);
-                }
-            });
-            Object.defineProperty(navigator.mediaSession, "playbackState", {
-                get: () => mprisTransferObject.playbackState,
-                set: (newValue) => {
-                    mprisTransferObject.setPlaybackState(newValue);
-                }
-            });
+            try {
+                Object.defineProperty(navigator.mediaSession, "metadata", {
+                    configurable: true,
+                    get: () => mprisTransferObject.metadata,
+                    set: (newValue) => {
+                        mprisTransferObject.setMetadata(newValue);
+                    }
+                });
+            } catch (e) { /* already defined from previous injection */ }
+            try {
+                Object.defineProperty(navigator.mediaSession, "playbackState", {
+                    configurable: true,
+                    get: () => mprisTransferObject.playbackState,
+                    set: (newValue) => {
+                        mprisTransferObject.setPlaybackState(newValue);
+                    }
+                });
+            } catch (e) { /* already defined from previous injection */ }
 
             if (!window.MediaMetadata) {
                 window.MediaMetadata = function(data) {

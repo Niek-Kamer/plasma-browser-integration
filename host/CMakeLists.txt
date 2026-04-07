@@ -27,12 +27,16 @@ set(HOST_SOURCES main.cpp
                 historyrunnerplugin.h
                 tabsrunnerplugin.h
                 purposeplugin.h
+                pagecontentplugin.cpp
+                pagecontentplugin.h
                 )
 
 qt_add_dbus_adaptor(HOST_SOURCES ../dbus/org.mpris.MediaPlayer2.xml mprisplugin.h MPrisPlugin mprisroot MPrisRoot)
 qt_add_dbus_adaptor(HOST_SOURCES ../dbus/org.mpris.MediaPlayer2.Player.xml mprisplugin.h MPrisPlugin mprisplayer MPrisPlayer)
 
 qt_add_dbus_adaptor(HOST_SOURCES ../dbus/org.kde.krunner1.xml abstractkrunnerplugin.h AbstractKRunnerPlugin)
+
+qt_add_dbus_adaptor(HOST_SOURCES ../dbus/org.kde.pbi.pagecontent.xml pagecontentplugin.h PageContentPlugin pagecontentadaptor PagecontentAdaptor)
 
 add_executable(plasma-browser-integration-host ${HOST_SOURCES})
 target_include_directories(plasma-browser-integration-host PRIVATE ${CMAKE_BINARY_DIR})
